@@ -2,25 +2,19 @@
 from __future__ import annotations
 
 import logging
-import os
 from typing import TYPE_CHECKING
 
-import aiohttp
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
 from .models import UpdateCandidate
+from .supervisor import has_supervisor, supervisor_client
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
 
-SUPERVISOR_BASE = "http://supervisor"
-BACKUP_ENDPOINT = f"{SUPERVISOR_BASE}/backups/new/partial"
-
 
 def _build_payload(candidate: UpdateCandidate) -> dict | None:
-    """Return a partial-backup request body, or None if provider is unsupported."""
+    """Return the partial-backup options, or None if provider is unsupported."""
     name = f"pre-update-{candidate.slug}-{candidate.new_version}"
     if candidate.provider == "core":
         # Covers home-assistant, os, and supervisor slugs — all backed up via
@@ -37,8 +31,7 @@ async def create_backup(hass: "HomeAssistant", candidate: UpdateCandidate) -> bo
     Returns True if the backup completed successfully, False otherwise.
     A failed backup is logged as a warning; the caller aborts the install.
     """
-    token = os.environ.get("SUPERVISOR_TOKEN")
-    if not token:
+    if not has_supervisor(hass):
         _LOGGER.debug("Skipping backup for %s — not a supervised install", candidate.slug)
         return False
 
@@ -47,20 +40,18 @@ async def create_backup(hass: "HomeAssistant", candidate: UpdateCandidate) -> bo
         _LOGGER.debug("Skipping backup for %s — provider %s not supported", candidate.slug, candidate.provider)
         return False
 
+    from aiohasupervisor.models import PartialBackupOptions
+
+    options = PartialBackupOptions(
+        name=payload["name"],
+        homeassistant=payload.get("homeassistant"),
+        addons=set(payload["addons"]) if "addons" in payload else None,
+    )
     try:
-        session = async_get_clientsession(hass)
-        resp = await session.post(
-            BACKUP_ENDPOINT,
-            headers={"Authorization": f"Bearer {token}"},
-            json=payload,
-            timeout=aiohttp.ClientTimeout(total=1800),
-        )
-        if resp.status == 200:
-            _LOGGER.info("Backup created before upgrading %s to %s", candidate.name, candidate.new_version)
-            return True
-        body = await resp.text()
-        _LOGGER.warning("Backup request failed (HTTP %s) for %s: %s", resp.status, candidate.slug, body)
-        return False
+        # Not a background job: the call returns once the backup is done, or raises.
+        await supervisor_client(hass).backups.partial_backup(options)
     except Exception as exc:  # noqa: BLE001
-        _LOGGER.warning("Backup request raised for %s: %s", candidate.slug, exc)
+        _LOGGER.warning("Backup request failed for %s: %s", candidate.slug, exc or type(exc).__name__)
         return False
+    _LOGGER.info("Backup created before upgrading %s to %s", candidate.name, candidate.new_version)
+    return True

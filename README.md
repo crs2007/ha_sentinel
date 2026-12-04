@@ -237,7 +237,7 @@ If the total score meets or exceeds `breaking_threshold` (default `0.5`) and `pa
 
 ### Core (`core`)
 
-Queries `http://supervisor/core/info` and `http://supervisor/os/info` via the Supervisor REST API. Requires `SUPERVISOR_TOKEN` environment variable (present automatically on HA OS / Supervised). Disabled silently on container/core installs.
+Reads Core, OS and Supervisor versions through Home Assistant's own Supervisor client (`aiohasupervisor`), not by calling `http://supervisor` with `SUPERVISOR_TOKEN` (deprecated, stops working in HA 2027.6). Available only when the `hassio` integration is loaded (HA OS / Supervised); disabled silently on container/core installs.
 
 ### Add-ons (`addon`)
 

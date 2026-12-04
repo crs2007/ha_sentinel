@@ -1,10 +1,15 @@
-"""Install-path error handling (issue #2)."""
+"""Install-path error handling (issue #2) and Supervisor-client providers."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import aiohttp
 import pytest
+from aiohasupervisor import (
+    SupervisorAuthenticationError,
+    SupervisorBadRequestError,
+    SupervisorNotFoundError,
+)
 
 from custom_components.ha_sentinel.models import UpdateCandidate
 from custom_components.ha_sentinel.providers.addon import AddonProvider
@@ -16,62 +21,81 @@ def _cand(provider, slug):
     return UpdateCandidate(provider=provider, slug=slug, name=slug, current_version="1", new_version="2")
 
 
-def _session(status=200, body=None):
-    resp = MagicMock()
-    resp.raise_for_status = MagicMock(
-        side_effect=None if status < 400 else aiohttp.ClientResponseError(MagicMock(), (), status=status)
+def _info(version, latest):
+    return SimpleNamespace(version=version, version_latest=latest)
+
+
+def _addon_entry(slug, version, latest, update_available):
+    return SimpleNamespace(
+        slug=slug, name=slug.upper(), version=version, version_latest=latest, update_available=update_available
     )
-    resp.json = AsyncMock(return_value={"result": "ok"} if body is None else body)
-    cm = MagicMock()
-    cm.__aenter__ = AsyncMock(return_value=resp)
-    cm.__aexit__ = AsyncMock(return_value=False)
-    session = MagicMock()
-    session.post = MagicMock(return_value=cm)
-    return session
 
 
-def _addon(session):
-    with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "t"}):
-        p = AddonProvider(MagicMock())
-    return p, patch("custom_components.ha_sentinel.providers.addon.async_get_clientsession", return_value=session)
+def _client():
+    client = MagicMock()
+    for attr in ("homeassistant", "os", "supervisor"):
+        getattr(client, attr).info = AsyncMock()
+        getattr(client, attr).update = AsyncMock()
+    client.addons.list = AsyncMock(return_value=[])
+    client.store.addon_changelog = AsyncMock(return_value="")
+    client.store.update_addon = AsyncMock()
+    return client
 
+
+def _patched(module, client):
+    return patch(f"custom_components.ha_sentinel.providers.{module}.supervisor_client", return_value=client)
+
+
+# ── availability ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("cls", [AddonProvider, CoreProvider])
+def test_available_follows_hassio(cls):
+    hass = MagicMock()
+    hass.config.components = {"hassio"}
+    assert cls(hass).available is True
+    hass.config.components = set()
+    assert cls(hass).available is False
+
+
+# ── installs ──────────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
 async def test_addon_install_ok():
-    p, patcher = _addon(_session())
-    with patcher:
-        await p.install(_cand("addon", "core_ssh"))
+    client = _client()
+    with _patched("addon", client):
+        await AddonProvider(MagicMock()).install(_cand("addon", "core_ssh"))
+    client.store.update_addon.assert_awaited_once_with("core_ssh")
 
 
 @pytest.mark.asyncio
-async def test_addon_install_http_error_raises():
-    p, patcher = _addon(_session(status=500))
-    with patcher, pytest.raises(aiohttp.ClientResponseError):
-        await p.install(_cand("addon", "core_ssh"))
-
-
-@pytest.mark.asyncio
-async def test_addon_install_result_not_ok_raises():
-    p, patcher = _addon(_session(body={"result": "error", "message": "nope"}))
-    with patcher, pytest.raises(RuntimeError):
-        await p.install(_cand("addon", "core_ssh"))
+async def test_addon_install_supervisor_error_raises():
+    client = _client()
+    client.store.update_addon.side_effect = SupervisorBadRequestError("nope")
+    with _patched("addon", client), pytest.raises(SupervisorBadRequestError):
+        await AddonProvider(MagicMock()).install(_cand("addon", "core_ssh"))
 
 
 @pytest.mark.asyncio
 async def test_core_unknown_slug_raises():
-    with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "t"}):
-        p = CoreProvider(MagicMock())
     with pytest.raises(ValueError):
-        await p.install(_cand("core", "bogus"))
+        await CoreProvider(MagicMock()).install(_cand("core", "bogus"))
 
 
 @pytest.mark.asyncio
-async def test_core_install_http_error_raises():
-    with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "t"}):
-        p = CoreProvider(MagicMock())
-    with patch("custom_components.ha_sentinel.providers.core.async_get_clientsession", return_value=_session(status=403)):
-        with pytest.raises(aiohttp.ClientResponseError):
-            await p.install(_cand("core", "core"))
+@pytest.mark.parametrize("slug,attr", [("core", "homeassistant"), ("os", "os"), ("supervisor", "supervisor")])
+async def test_core_install_calls_matching_update(slug, attr):
+    client = _client()
+    with _patched("core", client):
+        await CoreProvider(MagicMock()).install(_cand("core", slug))
+    getattr(client, attr).update.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_core_install_supervisor_error_raises():
+    client = _client()
+    client.homeassistant.update.side_effect = SupervisorAuthenticationError("forbidden")
+    with _patched("core", client), pytest.raises(SupervisorAuthenticationError):
+        await CoreProvider(MagicMock()).install(_cand("core", "core"))
 
 
 @pytest.mark.asyncio
@@ -94,15 +118,62 @@ async def test_hacs_install_repo_not_found_raises():
         await HacsProvider(hass).install(_cand("hacs", "a/b"))
 
 
-@pytest.mark.asyncio
-async def test_addon_fetch_http_error_propagates():
-    p, patcher = _addon(_session(status=401))
-    session = _session(status=401)
-    session.get = session.post
-    with patch("custom_components.ha_sentinel.providers.addon.async_get_clientsession", return_value=session):
-        with pytest.raises(aiohttp.ClientResponseError):
-            await p.fetch_candidates()
+# ── fetches ───────────────────────────────────────────────────────────────────
 
+@pytest.mark.asyncio
+async def test_addon_fetch_error_propagates():
+    client = _client()
+    client.addons.list.side_effect = SupervisorAuthenticationError("unauthorized")
+    with _patched("addon", client), pytest.raises(SupervisorAuthenticationError):
+        await AddonProvider(MagicMock()).fetch_candidates()
+
+
+@pytest.mark.asyncio
+async def test_core_fetch_tolerates_not_found_and_reports_candidates():
+    client = _client()
+    client.homeassistant.info.return_value = _info("2026.10.0", "2026.11.0")
+    client.os.info.side_effect = SupervisorNotFoundError("no os")
+    client.supervisor.info.return_value = _info("1", "1")
+    with _patched("core", client):
+        cands = await CoreProvider(MagicMock()).fetch_candidates()
+    assert [c.slug for c in cands] == ["core"]
+
+
+@pytest.mark.asyncio
+async def test_core_fetch_raises_when_all_endpoints_fail():
+    client = _client()
+    for attr in ("homeassistant", "os", "supervisor"):
+        getattr(client, attr).info.side_effect = SupervisorAuthenticationError("unauthorized")
+    with _patched("core", client), pytest.raises(RuntimeError):
+        await CoreProvider(MagicMock()).fetch_candidates()
+
+
+@pytest.mark.asyncio
+async def test_addon_fetch_returns_candidate_with_changelog():
+    client = _client()
+    client.addons.list.return_value = [
+        _addon_entry("a", "1.0", "2.0", True),
+        _addon_entry("b", "1.0", "1.0", False),
+    ]
+    client.store.addon_changelog.return_value = "BREAKING CHANGE: x"
+    with _patched("addon", client):
+        cands = await AddonProvider(MagicMock()).fetch_candidates()
+    assert [c.slug for c in cands] == ["a"]
+    assert "BREAKING" in cands[0].release_notes
+    client.store.addon_changelog.assert_awaited_once_with("a")
+
+
+@pytest.mark.asyncio
+async def test_addon_fetch_survives_changelog_failure():
+    client = _client()
+    client.addons.list.return_value = [_addon_entry("a", "1.0", "2.0", True)]
+    client.store.addon_changelog.side_effect = SupervisorNotFoundError("none")
+    with _patched("addon", client):
+        cands = await AddonProvider(MagicMock()).fetch_candidates()
+    assert cands[0].release_notes is None
+
+
+# ── notifier ──────────────────────────────────────────────────────────────────
 
 def test_summary_lists_provider_errors():
     from custom_components.ha_sentinel.notifier import build_summary
@@ -124,64 +195,3 @@ async def test_notifier_dedups_and_dismisses_stale():
         assert create.call_count == 1
         await notifier.notify_summary(hass, [])  # nothing left -> dismissed
         dismiss.assert_called_once()
-
-
-def _get_session(responses):
-    """responses: {path_suffix: (status, json_or_text)}"""
-    def get(url, **kw):
-        status, body = next(v for k, v in responses.items() if url.endswith(k))
-        resp = MagicMock()
-        resp.status = status
-        resp.raise_for_status = MagicMock(
-            side_effect=None if status < 400 else aiohttp.ClientResponseError(MagicMock(), (), status=status)
-        )
-        resp.json = AsyncMock(return_value=body)
-        resp.text = AsyncMock(return_value=body if isinstance(body, str) else "")
-        cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=resp)
-        cm.__aexit__ = AsyncMock(return_value=False)
-        return cm
-
-    s = MagicMock()
-    s.get = get
-    return s
-
-
-@pytest.mark.asyncio
-async def test_core_fetch_tolerates_404_and_reports_candidates():
-    with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "t"}):
-        p = CoreProvider(MagicMock())
-    s = _get_session({
-        "/core/info": (200, {"data": {"version": "2026.10.0", "version_latest": "2026.11.0"}}),
-        "/os/info": (404, {}),
-        "/supervisor/info": (200, {"data": {"version": "1", "version_latest": "1"}}),
-    })
-    with patch("custom_components.ha_sentinel.providers.core.async_get_clientsession", return_value=s):
-        cands = await p.fetch_candidates()
-    assert [c.slug for c in cands] == ["core"]
-
-
-@pytest.mark.asyncio
-async def test_core_fetch_raises_when_all_endpoints_fail():
-    with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "t"}):
-        p = CoreProvider(MagicMock())
-    s = _get_session({"/info": (401, {})})
-    with patch("custom_components.ha_sentinel.providers.core.async_get_clientsession", return_value=s):
-        with pytest.raises(RuntimeError):
-            await p.fetch_candidates()
-
-
-@pytest.mark.asyncio
-async def test_addon_fetch_returns_candidate_with_changelog():
-    p, _ = _addon(None)
-    s = _get_session({
-        "/addons": (200, {"data": {"addons": [
-            {"slug": "a", "name": "A", "version": "1.0", "version_latest": "2.0", "update_available": True},
-            {"slug": "b", "name": "B", "version": "1.0", "version_latest": "1.0", "update_available": False},
-        ]}}),
-        "/a/changelog": (200, "BREAKING CHANGE: x"),
-    })
-    with patch("custom_components.ha_sentinel.providers.addon.async_get_clientsession", return_value=s):
-        cands = await p.fetch_candidates()
-    assert [c.slug for c in cands] == ["a"]
-    assert "BREAKING" in cands[0].release_notes

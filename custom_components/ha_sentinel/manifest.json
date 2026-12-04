@@ -1,6 +1,7 @@
 {
   "domain": "ha_sentinel",
   "name": "HA Sentinel",
+  "after_dependencies": ["hassio"],
   "codeowners": ["@crs2007"],
   "config_flow": true,
   "dependencies": [],
@@ -8,5 +9,5 @@
   "integration_type": "service",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/crs2007/ha_sentinel/issues",
-  "version": "2026.11.16"
+  "version": "2026.12.0"
 }

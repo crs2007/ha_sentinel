@@ -1,10 +1,10 @@
 """Tests for backup.py — payload logic and create_backup integration."""
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohasupervisor import SupervisorBadRequestError
 
 from custom_components.ha_sentinel.backup import _build_payload, create_backup
 from custom_components.ha_sentinel.models import UpdateCandidate
@@ -56,73 +56,76 @@ def test_backup_name_contains_slug_and_version():
 
 # ── create_backup integration ─────────────────────────────────────────────────
 
-@pytest.mark.asyncio
-async def test_backup_skipped_without_supervisor_token():
+def _hass(supervised: bool = True) -> MagicMock:
     hass = MagicMock()
-    c = _cand()
-    with patch.dict(os.environ, {}, clear=True):
-        result = await create_backup(hass, c)
+    hass.config.components = {"hassio"} if supervised else set()
+    return hass
+
+
+def _client(side_effect=None) -> MagicMock:
+    client = MagicMock()
+    client.backups.partial_backup = AsyncMock(side_effect=side_effect)
+    return client
+
+
+def _patched(client):
+    return patch("custom_components.ha_sentinel.backup.supervisor_client", return_value=client)
+
+
+@pytest.mark.asyncio
+async def test_backup_skipped_without_supervisor():
+    client = _client()
+    with _patched(client):
+        result = await create_backup(_hass(supervised=False), _cand())
     assert result is False
+    client.backups.partial_backup.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_backup_skipped_for_hacs_provider():
-    hass = MagicMock()
-    c = _cand(provider="hacs", slug="user/repo")
-    with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "tok"}):
-        result = await create_backup(hass, c)
+    client = _client()
+    with _patched(client):
+        result = await create_backup(_hass(), _cand(provider="hacs", slug="user/repo"))
     assert result is False
+    client.backups.partial_backup.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_backup_returns_true_on_200(socket_enabled):
-    mock_resp = AsyncMock()
-    mock_resp.status = 200
-
-    mock_session = AsyncMock()
-    mock_session.post = AsyncMock(return_value=mock_resp)
-
-    hass = MagicMock()
-
-    with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "tok"}), \
-         patch("custom_components.ha_sentinel.backup.async_get_clientsession", return_value=mock_session):
-        result = await create_backup(hass, _cand(provider="core", slug="core"))
-
+async def test_core_backup_uses_homeassistant_scope():
+    client = _client()
+    with _patched(client):
+        result = await create_backup(_hass(), _cand(provider="core", slug="core"))
     assert result is True
-    mock_session.post.assert_called_once()
-    _, kwargs = mock_session.post.call_args
-    assert kwargs["json"]["homeassistant"] is True
+    (options,), _ = client.backups.partial_backup.call_args
+    assert options.homeassistant is True
+    assert options.addons is None
+    assert options.name == "pre-update-core-1.1.0"
 
 
 @pytest.mark.asyncio
-async def test_backup_returns_false_on_non_200(socket_enabled):
-    mock_resp = AsyncMock()
-    mock_resp.status = 500
-    mock_resp.text = AsyncMock(return_value="internal error")
+async def test_addon_backup_uses_addons_scope():
+    client = _client()
+    with _patched(client):
+        result = await create_backup(_hass(), _cand(provider="addon", slug="core_ssh"))
+    assert result is True
+    (options,), _ = client.backups.partial_backup.call_args
+    assert options.addons == {"core_ssh"}
+    assert options.homeassistant is None
 
-    mock_session = AsyncMock()
-    mock_session.post = AsyncMock(return_value=mock_resp)
 
-    hass = MagicMock()
-
-    with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "tok"}), \
-         patch("custom_components.ha_sentinel.backup.async_get_clientsession", return_value=mock_session):
-        result = await create_backup(hass, _cand(provider="addon", slug="core_ssh"))
-
+@pytest.mark.asyncio
+async def test_backup_returns_false_on_supervisor_error():
+    client = _client(side_effect=SupervisorBadRequestError("internal error"))
+    with _patched(client):
+        result = await create_backup(_hass(), _cand(provider="addon", slug="core_ssh"))
     assert result is False
 
 
 @pytest.mark.asyncio
-async def test_backup_returns_false_on_exception(socket_enabled):
-    mock_session = AsyncMock()
-    mock_session.post = AsyncMock(side_effect=OSError("connection refused"))
-
-    hass = MagicMock()
-
-    with patch.dict(os.environ, {"SUPERVISOR_TOKEN": "tok"}), \
-         patch("custom_components.ha_sentinel.backup.async_get_clientsession", return_value=mock_session):
-        result = await create_backup(hass, _cand(provider="addon", slug="core_ssh"))
-
+async def test_backup_returns_false_on_exception():
+    client = _client(side_effect=OSError("connection refused"))
+    with _patched(client):
+        result = await create_backup(_hass(), _cand(provider="addon", slug="core_ssh"))
     assert result is False
 
 

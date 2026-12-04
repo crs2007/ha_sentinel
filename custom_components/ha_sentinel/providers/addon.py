@@ -1,19 +1,16 @@
-"""Provider for Home Assistant add-on updates via Supervisor REST API."""
+"""Provider for Home Assistant add-on updates via Home Assistant's Supervisor client."""
 from __future__ import annotations
 
-import os
+import asyncio
 from typing import TYPE_CHECKING
 
-import aiohttp
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
 from ..models import UpdateCandidate
-from .base import UpdateProvider, supervisor_post
+from ..supervisor import has_supervisor, supervisor_client
+from .base import UpdateProvider
 
 if TYPE_CHECKING:
+    from aiohasupervisor import SupervisorClient
     from homeassistant.core import HomeAssistant
-
-SUPERVISOR_BASE = "http://supervisor"
 
 
 def _is_beta(version: str) -> bool:
@@ -26,38 +23,30 @@ class AddonProvider(UpdateProvider):
 
     def __init__(self, hass: "HomeAssistant") -> None:
         super().__init__(hass)
-        self._token = os.environ.get("SUPERVISOR_TOKEN")
 
     @property
     def available(self) -> bool:
-        return bool(self._token)
+        return has_supervisor(self.hass)
 
     async def fetch_candidates(self) -> list[UpdateCandidate]:
-        session = async_get_clientsession(self.hass)
-        headers = {"Authorization": f"Bearer {self._token}"}
+        client = supervisor_client(self.hass)
         candidates: list[UpdateCandidate] = []
 
-        async with session.get(
-            f"{SUPERVISOR_BASE}/addons",
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=30),
-        ) as resp:
-            resp.raise_for_status()
-            addons = (await resp.json(content_type=None)).get("data", {}).get("addons", [])
+        addons = await asyncio.wait_for(client.addons.list(), timeout=30)
 
         for addon in addons:
-            current = addon.get("version", "")
-            latest = addon.get("version_latest", "")
+            current = addon.version or ""
+            latest = addon.version_latest or ""
             if not current or not latest or current == latest:
                 continue
-            if not addon.get("update_available", False):
+            if not addon.update_available:
                 continue
-            notes = await self._fetch_changelog(session, headers, addon.get("slug", ""))
+            notes = await self._fetch_changelog(client, addon.slug)
             candidates.append(
                 UpdateCandidate(
                     provider=self.name,
-                    slug=addon.get("slug", ""),
-                    name=addon.get("name", addon.get("slug", "")),
+                    slug=addon.slug,
+                    name=addon.name or addon.slug,
                     current_version=current,
                     new_version=latest,
                     release_notes=notes,
@@ -68,23 +57,15 @@ class AddonProvider(UpdateProvider):
 
         return candidates
 
-    async def _fetch_changelog(self, session, headers, slug: str) -> str | None:
+    async def _fetch_changelog(self, client: "SupervisorClient", slug: str) -> str | None:
         """Best-effort add-on changelog for breaking-change keyword scoring."""
         try:
-            async with session.get(
-                f"{SUPERVISOR_BASE}/addons/{slug}/changelog",
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status != 200:
-                    return None
-                # Only the newest entries matter; changelogs list newest first.
-                return (await resp.text())[:4000]
+            text = await asyncio.wait_for(client.store.addon_changelog(slug), timeout=15)
         except Exception:  # noqa: BLE001
             return None
+        # Only the newest entries matter; changelogs list newest first.
+        return text[:4000] if text else None
 
     async def install(self, candidate: UpdateCandidate) -> None:
-        session = async_get_clientsession(self.hass)
-        await supervisor_post(
-            session, f"{SUPERVISOR_BASE}/addons/{candidate.slug}/update", self._token
-        )
+        # The client raises a SupervisorError unless the Supervisor reports success.
+        await supervisor_client(self.hass).store.update_addon(candidate.slug)

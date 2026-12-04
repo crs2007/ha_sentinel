@@ -1,26 +1,25 @@
-"""Provider for HA Core, OS, and Supervisor updates via Supervisor REST API."""
+"""Provider for HA Core, OS, and Supervisor updates via Home Assistant's Supervisor client."""
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import TYPE_CHECKING
 
-import aiohttp
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from aiohasupervisor import SupervisorError, SupervisorNotFoundError
 
 from ..models import UpdateCandidate
-from .base import UpdateProvider, supervisor_post
+from ..supervisor import has_supervisor, supervisor_client
+from .base import UpdateProvider
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
-SUPERVISOR_BASE = "http://supervisor"
+# (slug, display name, client attribute)
 _ENDPOINTS = [
-    ("core", "home-assistant", "/core/info"),
-    ("os", "Home Assistant OS", "/os/info"),
-    ("supervisor", "Supervisor", "/supervisor/info"),
+    ("core", "home-assistant", "homeassistant"),
+    ("os", "Home Assistant OS", "os"),
+    ("supervisor", "Supervisor", "supervisor"),
 ]
 
 
@@ -34,39 +33,31 @@ class CoreProvider(UpdateProvider):
 
     def __init__(self, hass: "HomeAssistant") -> None:
         super().__init__(hass)
-        self._token = os.environ.get("SUPERVISOR_TOKEN")
 
     @property
     def available(self) -> bool:
-        return bool(self._token)
+        return has_supervisor(self.hass)
 
     async def fetch_candidates(self) -> list[UpdateCandidate]:
-        session = async_get_clientsession(self.hass)
-        headers = {"Authorization": f"Bearer {self._token}"}
+        client = supervisor_client(self.hass)
         candidates: list[UpdateCandidate] = []
 
         failures: list[str] = []
 
-        async def fetch_one(slug: str, name: str, path: str) -> None:
+        async def fetch_one(slug: str, name: str, attr: str) -> None:
             try:
-                async with session.get(
-                    f"{SUPERVISOR_BASE}{path}",
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=30),
-                ) as resp:
-                    resp.raise_for_status()
-                    data = (await resp.json(content_type=None)).get("data", {})
-            except aiohttp.ClientResponseError as exc:
-                if exc.status == 404:  # e.g. /os/info on a non-HAOS install
-                    _LOGGER.debug("Endpoint %s not available: %s", path, exc)
-                else:
-                    failures.append(f"{slug}: HTTP {exc.status}")
+                info = await asyncio.wait_for(getattr(client, attr).info(), timeout=30)
+            except SupervisorNotFoundError as exc:  # e.g. OS info on a non-HAOS install
+                _LOGGER.debug("Supervisor %s info not available: %s", attr, exc)
+                return
+            except SupervisorError as exc:
+                failures.append(f"{slug}: {exc or type(exc).__name__}")
                 return
             except Exception as exc:  # noqa: BLE001
                 failures.append(f"{slug}: {exc or type(exc).__name__}")
                 return
-            current = data.get("version", "")
-            latest = data.get("version_latest", "")
+            current = info.version or ""
+            latest = info.version_latest or ""
             if current and latest and current != latest:
                 candidates.append(
                     UpdateCandidate(
@@ -95,13 +86,8 @@ class CoreProvider(UpdateProvider):
         return candidates
 
     async def install(self, candidate: UpdateCandidate) -> None:
-        path_map = {
-            "core": "/core/update",
-            "os": "/os/update",
-            "supervisor": "/supervisor/update",
-        }
-        path = path_map.get(candidate.slug)
-        if path is None:
+        attr = {"core": "homeassistant", "os": "os", "supervisor": "supervisor"}.get(candidate.slug)
+        if attr is None:
             raise ValueError(f"Unknown core update slug: {candidate.slug!r}")
-        session = async_get_clientsession(self.hass)
-        await supervisor_post(session, f"{SUPERVISOR_BASE}{path}", self._token)
+        # The client raises a SupervisorError unless the Supervisor reports success.
+        await getattr(supervisor_client(self.hass), attr).update()
