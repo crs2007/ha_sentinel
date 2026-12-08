@@ -13,6 +13,7 @@ from .models import Decision, SentinelConfig, UpdateCandidate
 from .providers.addon import AddonProvider
 from .providers.core import CoreProvider
 from .providers.hacs import HacsProvider
+from .providers.marketplace import MarketplaceProvider
 from .version_tracker import VersionTracker
 
 if TYPE_CHECKING:
@@ -26,10 +27,10 @@ def is_restart_causing(candidate: UpdateCandidate) -> bool:
 
 
 def install_order(candidate: UpdateCandidate) -> int:
-    """supervisor first, then add-ons, HACS, and finally core, then OS."""
+    """Supervisor first, then add-ons and community updates, then Core and OS."""
     if candidate.provider == "core":
         return {"supervisor": 0, "core": 3, "os": 4}.get(candidate.slug, 0)
-    return {"addon": 1, "hacs": 2}.get(candidate.provider, 2)
+    return {"addon": 1, "hacs": 2, "marketplace": 2}.get(candidate.provider, 2)
 
 
 class UpdateManager:
@@ -41,6 +42,7 @@ class UpdateManager:
         self._providers = [
             CoreProvider(hass),
             AddonProvider(hass),
+            MarketplaceProvider(hass),
             HacsProvider(hass),
         ]
 
@@ -153,7 +155,7 @@ class UpdateManager:
         """
         from homeassistant.exceptions import ServiceValidationError
 
-        if slug in self.config.blocklist:
+        if any(item.casefold() == slug.casefold() for item in self.config.blocklist):
             raise ServiceValidationError(f"{slug} is on the blocklist")
         async with self._lock:
             await self._install_slug_locked(slug, provider_name)
@@ -163,7 +165,11 @@ class UpdateManager:
 
         available = [
             p for p in self._providers
-            if p.available and (provider_name is None or p.name == provider_name)
+            if p.available and (
+                provider_name is None
+                or p.name == provider_name
+                or {p.name, provider_name} == {"hacs", "marketplace"}
+            )
         ]
         fetch_results = await asyncio.gather(
             *[p.fetch_candidates() for p in available], return_exceptions=True
@@ -172,7 +178,31 @@ class UpdateManager:
             if isinstance(result, Exception):
                 continue
             for candidate in result:
-                if candidate.slug == slug:
+                if slug in {
+                    candidate.slug,
+                    candidate.install_target,
+                    *candidate.aliases,
+                }:
+                    candidate_identifiers = {
+                        candidate.slug.casefold(),
+                        *(alias.casefold() for alias in candidate.aliases),
+                    }
+                    candidate_providers = {candidate.provider}
+                    if candidate.provider == "marketplace":
+                        candidate_providers.add("hacs")
+                    elif candidate.provider == "hacs":
+                        candidate_providers.add("marketplace")
+                    qualified_identifiers = {
+                        f"{provider}:{identifier}"
+                        for provider in candidate_providers
+                        for identifier in candidate_identifiers
+                    }
+                    if any(
+                        str(blocked).casefold()
+                        in candidate_identifiers | qualified_identifiers
+                        for blocked in self.config.blocklist
+                    ):
+                        raise ServiceValidationError(f"{candidate.slug} is on the blocklist")
                     if not await self._install_one(candidate, provider):
                         raise ServiceValidationError(f"Install of {slug} failed; see log")
                     return

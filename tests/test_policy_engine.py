@@ -133,6 +133,29 @@ def test_provider_not_enabled_gives_notify_only():
     assert d.action == "NOTIFY_ONLY"
 
 
+def test_marketplace_provider_is_enabled_by_migrated_hacs_setting():
+    c = _candidate(provider="marketplace")
+    d = decide(c, _config(dry_run=False, enabled_providers=["hacs"]), _stable_tracker(c))
+    assert d.action == "INSTALL"
+
+
+def test_legacy_hacs_candidate_is_enabled_by_marketplace_setting():
+    c = _candidate(provider="hacs")
+    d = decide(
+        c,
+        _config(dry_run=False, enabled_providers=["marketplace"]),
+        _stable_tracker(c),
+    )
+    assert d.action == "INSTALL"
+
+
+def test_marketplace_allowlist_and_blocklist_accept_legacy_hacs_slugs():
+    c = _candidate(provider="marketplace", slug="owner/repository")
+    tracker = _stable_tracker(c)
+    assert decide(c, _config(allowlist=["hacs:owner/repository"]), tracker).action == "INSTALL"
+    assert decide(c, _config(blocklist=["hacs:owner/repository"]), tracker).action == "SKIP"
+
+
 # ── blocklist / allowlist ─────────────────────────────────────────────────────
 
 def test_blocklisted_slug_skipped():

@@ -22,6 +22,7 @@ install_now:
           options:
             - core
             - addon
+            - marketplace
             - hacs
 
 dismiss:

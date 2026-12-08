@@ -22,7 +22,7 @@ def _build_payload(candidate: UpdateCandidate) -> dict | None:
         return {"homeassistant": True, "name": name}
     if candidate.provider == "addon":
         return {"addons": [candidate.slug], "name": name}
-    return None  # HACS updates live outside Supervisor's backup scope
+    return None  # Community repository updates live outside Supervisor's backup scope
 
 
 async def create_backup(hass: "HomeAssistant", candidate: UpdateCandidate) -> bool:

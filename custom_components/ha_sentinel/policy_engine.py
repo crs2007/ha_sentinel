@@ -33,7 +33,14 @@ def decide(
             breaking_score=bscore,
         )
 
-    if candidate.provider not in config.enabled_providers:
+    provider_enabled = candidate.provider in config.enabled_providers
+    # Existing legacy HACS candidates remain governed by the new Marketplace
+    # option. The reverse alias also supports older stored options.
+    if candidate.provider == "hacs" and "marketplace" in config.enabled_providers:
+        provider_enabled = True
+    elif candidate.provider == "marketplace" and "hacs" in config.enabled_providers:
+        provider_enabled = True
+    if not provider_enabled:
         return Decision("NOTIFY_ONLY", "Provider not enabled", breaking_score=bscore)
 
     if config.dry_run:
@@ -44,6 +51,16 @@ def decide(
 
 def _matches(candidate: UpdateCandidate, entries) -> bool:
     """Case-insensitive match on `slug` or the unambiguous `provider:slug` form."""
-    slug = candidate.slug.casefold()
-    qualified = f"{candidate.provider}:{slug}"
-    return any(str(e).casefold() in (slug, qualified) for e in entries)
+    identifiers = {candidate.slug.casefold()}
+    identifiers.update(alias.casefold() for alias in candidate.aliases)
+    providers = {candidate.provider}
+    if candidate.provider == "marketplace":
+        providers.add("hacs")
+    elif candidate.provider == "hacs":
+        providers.add("marketplace")
+    qualified = {
+        f"{provider}:{slug}"
+        for provider in providers
+        for slug in identifiers
+    }
+    return any(str(e).casefold() in identifiers | qualified for e in entries)

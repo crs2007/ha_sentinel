@@ -62,6 +62,30 @@ async def test_same_version_keeps_first_seen():
 
 
 @pytest.mark.asyncio
+async def test_marketplace_migrates_matching_legacy_hacs_delay_record():
+    tracker = _make_tracker()
+    old_first_seen = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    tracker._tracked["hacs:owner/repo"] = {
+        "version": "1.2.0",
+        "first_seen": old_first_seen,
+        "date_source": "first_seen",
+    }
+    candidate = UpdateCandidate(
+        provider="marketplace",
+        slug="owner/repo",
+        name="Repository",
+        current_version="1.0.0",
+        new_version="1.2.0",
+        release_url="https://github.com/owner/repo/releases/tag/1.2.0",
+    )
+
+    await tracker.update(candidate)
+
+    assert tracker.get_record(candidate)["first_seen"] == old_first_seen
+    assert "hacs:owner/repo" not in tracker._tracked
+
+
+@pytest.mark.asyncio
 async def test_higher_version_resets_timer():
     tracker = _make_tracker()
     c1 = _make_candidate(new_version="10.2.0")

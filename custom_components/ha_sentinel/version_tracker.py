@@ -84,6 +84,20 @@ class VersionTracker:
         key = self._key(candidate)
         record = self._tracked.get(key)
 
+        # Marketplace keeps the update entity IDs from HACS migration, but
+        # Sentinel's old HACS records were keyed by repository slug. Preserve
+        # the stability window when that canonical repository slug still maps.
+        if record is None and candidate.provider == "marketplace":
+            legacy_key = f"hacs:{candidate.slug}"
+            legacy_record = self._tracked.get(legacy_key)
+            if (
+                legacy_record
+                and legacy_record.get("version") == candidate.new_version
+            ):
+                record = legacy_record
+                self._tracked[key] = record
+                self._tracked.pop(legacy_key, None)
+
         if record is None or _version_gt(candidate.new_version, record["version"]):
             resolved = await self._resolve_date(candidate)
             self._tracked[key] = {

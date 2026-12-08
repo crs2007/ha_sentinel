@@ -53,7 +53,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         schema=vol.Schema(
             {
                 vol.Required("slug"): cv.string,
-                vol.Optional("provider"): vol.In(["core", "addon", "hacs"]),
+                vol.Optional("provider"): vol.In(["core", "addon", "marketplace", "hacs"]),
             }
         ),
     )
