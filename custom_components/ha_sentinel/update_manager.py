@@ -43,6 +43,7 @@ class UpdateManager:
         self._cycle_status: list[str] = []
         self.tracker = VersionTracker(hass, GitHubClient(async_get_clientsession(hass)))
         self._lock = asyncio.Lock()
+        self._candidate_cache: list[tuple[UpdateCandidate, object]] = []
         self._providers = [
             CoreProvider(hass),
             AddonProvider(hass),
@@ -123,6 +124,7 @@ class UpdateManager:
                 if not isinstance(result, Exception)
             },
         )
+        self._candidate_cache = list(all_candidates)
 
         self.tracker.prune(
             {p.name for p, r in zip(available, fetch_results) if not isinstance(r, Exception)},
@@ -141,12 +143,33 @@ class UpdateManager:
                 (i for i, (_, _, d) in enumerate(decided) if d.action == "INSTALL"),
                 key=lambda i: install_order(decided[i][0]),
             )
+            addon_indices = [
+                i for i in to_install if decided[i][0].provider == "addon"
+            ]
+            addon_backup_ok = True
+            if addon_indices and self.config.backup_before_upgrade:
+                addon_backup_ok = await backup.create_addon_backup(
+                    self.hass, [decided[i][0] for i in addon_indices]
+                )
+                if not addon_backup_ok:
+                    for i in addon_indices:
+                        outcomes[i] = False
             # Restart-causing installs (core/os) must be last and at most one per
             # cycle: they kill this process, abandoning anything queued after them.
             restart_idx = [i for i in to_install if is_restart_causing(decided[i][0])]
             normal_idx = [i for i in to_install if i not in restart_idx]
             for i in normal_idx:
-                outcomes[i] = await self._install_one(*decided[i][:2])
+                candidate, provider = decided[i][:2]
+                if (
+                    candidate.provider == "addon"
+                    and self.config.backup_before_upgrade
+                ):
+                    if addon_backup_ok:
+                        outcomes[i] = await self._install_one(
+                            candidate, provider, backup_already_created=True
+                        )
+                    continue
+                outcomes[i] = await self._install_one(candidate, provider)
 
             if restart_idx:
                 i = restart_idx[0]
@@ -179,8 +202,13 @@ class UpdateManager:
         candidate: UpdateCandidate,
         provider,
         persist_restart: bool = False,
+        backup_already_created: bool = False,
     ) -> bool:
-        if self.config.backup_before_upgrade and candidate.backup_supported:
+        if (
+            self.config.backup_before_upgrade
+            and candidate.backup_supported
+            and not backup_already_created
+        ):
             if not await backup.create_backup(self.hass, candidate):
                 _LOGGER.error(
                     "Skipping install of %s/%s: backup failed", candidate.provider, candidate.slug
@@ -233,47 +261,47 @@ class UpdateManager:
     async def _install_slug_locked(self, slug: str, provider_name: str | None) -> None:
         from homeassistant.exceptions import ServiceValidationError
 
-        available = [
-            p for p in self._providers
-            if p.available and (
+        requested = slug.casefold()
+        for candidate, provider in self._candidate_cache:
+            provider_matches = (
                 provider_name is None
-                or p.name == provider_name
-                or {p.name, provider_name} == {"hacs", "marketplace"}
+                or provider.name == provider_name
+                or {provider.name, provider_name} == {"hacs", "marketplace"}
             )
-        ]
-        fetch_results = await asyncio.gather(
-            *[p.fetch_candidates() for p in available], return_exceptions=True
-        )
-        for provider, result in zip(available, fetch_results):
-            if isinstance(result, Exception):
+            identifiers = {
+                candidate.slug.casefold(),
+                candidate.install_target.casefold()
+                if candidate.install_target
+                else "",
+                *(alias.casefold() for alias in candidate.aliases),
+            }
+            if not provider_matches or requested not in identifiers:
                 continue
-            for candidate in result:
-                if slug in {
-                    candidate.slug,
-                    candidate.install_target,
-                    *candidate.aliases,
-                }:
-                    candidate_identifiers = {
-                        candidate.slug.casefold(),
-                        *(alias.casefold() for alias in candidate.aliases),
-                    }
-                    candidate_providers = {candidate.provider}
-                    if candidate.provider == "marketplace":
-                        candidate_providers.add("hacs")
-                    elif candidate.provider == "hacs":
-                        candidate_providers.add("marketplace")
-                    qualified_identifiers = {
-                        f"{provider}:{identifier}"
-                        for provider in candidate_providers
-                        for identifier in candidate_identifiers
-                    }
-                    if any(
-                        str(blocked).casefold()
-                        in candidate_identifiers | qualified_identifiers
-                        for blocked in self.config.blocklist
-                    ):
-                        raise ServiceValidationError(f"{candidate.slug} is on the blocklist")
-                    if not await self._install_one(candidate, provider):
-                        raise ServiceValidationError(f"Install of {slug} failed; see log")
-                    return
+
+            candidate_identifiers = {
+                candidate.slug.casefold(),
+                *(alias.casefold() for alias in candidate.aliases),
+            }
+            candidate_providers = {candidate.provider}
+            if candidate.provider == "marketplace":
+                candidate_providers.add("hacs")
+            elif candidate.provider == "hacs":
+                candidate_providers.add("marketplace")
+            qualified_identifiers = {
+                f"{candidate_provider}:{identifier}"
+                for candidate_provider in candidate_providers
+                for identifier in candidate_identifiers
+            }
+            if any(
+                str(blocked).casefold()
+                in candidate_identifiers | qualified_identifiers
+                for blocked in self.config.blocklist
+            ):
+                raise ServiceValidationError(f"{candidate.slug} is on the blocklist")
+            if not await self._install_one(candidate, provider):
+                raise ServiceValidationError(f"Install of {slug} failed; see log")
+            self._candidate_cache = [
+                item for item in self._candidate_cache if item[0] is not candidate
+            ]
+            return
         raise ServiceValidationError(f"No pending update found for {slug}")

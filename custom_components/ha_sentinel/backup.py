@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from .models import UpdateCandidate
@@ -54,4 +55,31 @@ async def create_backup(hass: "HomeAssistant", candidate: UpdateCandidate) -> bo
         _LOGGER.warning("Backup request failed for %s: %s", candidate.slug, exc or type(exc).__name__)
         return False
     _LOGGER.info("Backup created before upgrading %s to %s", candidate.name, candidate.new_version)
+    return True
+
+
+async def create_addon_backup(
+    hass: "HomeAssistant", candidates: list[UpdateCandidate]
+) -> bool:
+    """Back up all add-ons selected for one install cycle in a single job."""
+    if not candidates:
+        return True
+    if not has_supervisor(hass):
+        _LOGGER.warning("Cannot back up add-ons before install: Supervisor is unavailable")
+        return False
+
+    slugs = {candidate.slug for candidate in candidates}
+    from aiohasupervisor.models import PartialBackupOptions
+
+    backup_options = PartialBackupOptions(
+        name=f"pre-update-addons-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}",
+        addons=slugs,
+    )
+    try:
+        await supervisor_client(hass).backups.partial_backup(backup_options)
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.warning("Add-on backup request failed: %s", exc or type(exc).__name__)
+        return False
+
+    _LOGGER.info("Created combined pre-update backup for %d add-ons", len(slugs))
     return True
