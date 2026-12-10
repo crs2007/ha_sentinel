@@ -6,6 +6,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 
 from . import backup, notifier, policy_engine
 from .github_client import GitHubClient
@@ -37,6 +38,9 @@ class UpdateManager:
     def __init__(self, hass: "HomeAssistant", config: SentinelConfig) -> None:
         self.hass = hass
         self.config = config
+        self._pending_store = Store(hass, 1, "ha_sentinel.pending_install")
+        self._pending_install: dict | None = None
+        self._cycle_status: list[str] = []
         self.tracker = VersionTracker(hass, GitHubClient(async_get_clientsession(hass)))
         self._lock = asyncio.Lock()
         self._providers = [
@@ -48,6 +52,44 @@ class UpdateManager:
 
     async def async_init(self) -> None:
         await self.tracker.async_load()
+        data = await self._pending_store.async_load()
+        self._pending_install = data.get("pending_install") if data else None
+
+    async def _save_pending_install(self) -> None:
+        await self._pending_store.async_save({"pending_install": self._pending_install})
+
+    async def _reconcile_pending_install(
+        self,
+        candidates: list[tuple[UpdateCandidate, object]],
+        succeeded_providers: set[str],
+    ) -> None:
+        """Report the result of a Core or OS install that restarted Home Assistant."""
+        pending = self._pending_install
+        self._cycle_status = []
+        if not pending or pending["provider"] not in succeeded_providers:
+            return
+
+        offered = next(
+            (
+                candidate
+                for candidate, _ in candidates
+                if candidate.provider == pending["provider"]
+                and candidate.slug == pending["slug"]
+            ),
+            None,
+        )
+        installed = (
+            offered is None
+            or offered.current_version != pending["current_version"]
+        )
+        label = f"{pending['name']} {pending['new_version']}"
+        if installed:
+            self._cycle_status.append(f"✔ Previous restart-causing install completed: {label}")
+        else:
+            self._cycle_status.append(f"✘ Previous restart-causing install did not complete: {label}")
+
+        self._pending_install = None
+        await self._save_pending_install()
 
     async def run_cycle(self, install: bool = True) -> list[tuple[UpdateCandidate, Decision, bool | None]]:
         """Run one cycle; cycles are serialised so concurrent callers wait."""
@@ -72,6 +114,15 @@ class UpdateManager:
             for candidate in result:
                 await self.tracker.update(candidate)
                 all_candidates.append((candidate, provider))
+
+        await self._reconcile_pending_install(
+            all_candidates,
+            {
+                provider.name
+                for provider, result in zip(available, fetch_results)
+                if not isinstance(result, Exception)
+            },
+        )
 
         self.tracker.prune(
             {p.name for p, r in zip(available, fetch_results) if not isinstance(r, Exception)},
@@ -103,8 +154,9 @@ class UpdateManager:
                 await notifier.notify_summary(
                     self.hass, self._build_results(decided, outcomes), errors,
                     self.config.breaking_threshold,
+                    self._cycle_status,
                 )
-                outcomes[i] = await self._install_one(*decided[i][:2])
+                outcomes[i] = await self._install_one(*decided[i][:2], persist_restart=True)
                 for skipped in restart_idx[1:]:
                     _LOGGER.info(
                         "Deferring %s to next cycle: one restart-causing install per cycle",
@@ -113,7 +165,8 @@ class UpdateManager:
 
         results = self._build_results(decided, outcomes)
         await notifier.notify_summary(
-            self.hass, results, errors, self.config.breaking_threshold
+            self.hass, results, errors, self.config.breaking_threshold,
+            self._cycle_status,
         )
         return results
 
@@ -121,18 +174,35 @@ class UpdateManager:
     def _build_results(decided, outcomes):
         return [(c, d, outcomes.get(i)) for i, (c, _, d) in enumerate(decided)]
 
-    async def _install_one(self, candidate: UpdateCandidate, provider) -> bool:
+    async def _install_one(
+        self,
+        candidate: UpdateCandidate,
+        provider,
+        persist_restart: bool = False,
+    ) -> bool:
         if self.config.backup_before_upgrade and candidate.backup_supported:
             if not await backup.create_backup(self.hass, candidate):
                 _LOGGER.error(
                     "Skipping install of %s/%s: backup failed", candidate.provider, candidate.slug
                 )
                 return False
+        if persist_restart:
+            self._pending_install = {
+                "provider": candidate.provider,
+                "slug": candidate.slug,
+                "name": candidate.name,
+                "current_version": candidate.current_version,
+                "new_version": candidate.new_version,
+            }
+            await self._save_pending_install()
         try:
             await provider.install(candidate)
             _LOGGER.info("Installed %s %s", candidate.name, candidate.new_version)
             return True
         except Exception as exc:  # noqa: BLE001
+            if persist_restart:
+                self._pending_install = None
+                await self._save_pending_install()
             _LOGGER.error(
                 "Failed to install %s/%s v%s -> v%s: %s",
                 candidate.provider,

@@ -27,6 +27,7 @@ def build_summary(
     results: list[tuple[UpdateCandidate, Decision, bool | None]],
     errors: dict[str, str] | None = None,
     breaking_threshold: float = 0.5,
+    status_messages: list[str] | None = None,
 ) -> str:
     installed, failed, delayed, skipped, notify_only = [], [], [], [], []
 
@@ -63,6 +64,9 @@ def build_summary(
             "⚠ Provider errors: " + ", ".join(f"{k} ({v})" for k, v in errors.items())
         )
 
+    if status_messages:
+        lines.extend(status_messages)
+
     return "\n".join(lines)
 
 
@@ -71,8 +75,13 @@ async def notify_summary(
     results: list[tuple[UpdateCandidate, Decision, bool | None]],
     errors: dict[str, str] | None = None,
     breaking_threshold: float = 0.5,
+    status_messages: list[str] | None = None,
 ) -> None:
-    message = build_summary(results, errors, breaking_threshold) if (results or errors) else ""
+    message = (
+        build_summary(results, errors, breaking_threshold, status_messages)
+        if (results or errors or status_messages)
+        else ""
+    )
 
     if not message:
         # Nothing to report: clear any stale notification.
