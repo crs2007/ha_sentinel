@@ -1,5 +1,5 @@
 # HA Sentinel
-
+ 
 **HA Sentinel** is a Home Assistant custom integration that safely auto-updates your installation — Home Assistant Core/OS/Supervisor, Add-ons, and HACS integrations — using a configurable policy engine. It filters beta releases, enforces stability delays before installing anything new, and detects breaking changes automatically.
 
 > **Safe by design:** HA Sentinel ships in **dry-run mode by default**. It will observe, score, and notify you about available updates without installing anything until you explicitly opt in per provider.
