@@ -176,3 +176,36 @@ async def test_install_slug_uses_cached_candidate_without_refetching_providers()
     provider.install.assert_awaited_once_with(candidate)
     provider.fetch_candidates.assert_not_awaited()
     assert manager._candidate_cache == []
+
+
+@pytest.mark.asyncio
+async def test_candidate_tracking_is_bounded_and_concurrent():
+    import asyncio
+
+    candidates = [_c("hacs", f"owner/repo-{index}") for index in range(12)]
+    provider = MagicMock()
+    provider.name = "hacs"
+    provider.available = True
+    provider.fetch_candidates = AsyncMock(return_value=candidates)
+    active = 0
+    maximum_active = 0
+
+    async def track(_candidate):
+        nonlocal active, maximum_active
+        active += 1
+        maximum_active = max(maximum_active, active)
+        await asyncio.sleep(0.005)
+        active -= 1
+
+    with patch.object(um, "GitHubClient"), patch.object(um, "VersionTracker") as vt, \
+         patch.object(um, "async_get_clientsession"), \
+         patch.object(um.policy_engine, "decide", return_value=Decision("SKIP", "")), \
+         patch.object(um.notifier, "notify_summary", new=AsyncMock()):
+        vt.return_value.update = AsyncMock(side_effect=track)
+        vt.return_value.async_save = AsyncMock()
+        manager = um.UpdateManager(MagicMock(), SentinelConfig())
+        manager._providers = [provider]
+        await manager.check_now()
+
+    assert maximum_active == um.TRACKER_UPDATE_CONCURRENCY
+    assert vt.return_value.update.await_count == len(candidates)

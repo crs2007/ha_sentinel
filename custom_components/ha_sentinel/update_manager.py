@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
+TRACKER_UPDATE_CONCURRENCY = 4
 
 
 def _version_reached(current: str, target: str) -> bool:
@@ -121,8 +122,15 @@ class UpdateManager:
                 errors[provider.name] = str(result) or type(result).__name__
                 continue
             for candidate in result:
-                await self.tracker.update(candidate)
                 all_candidates.append((candidate, provider))
+
+        tracker_semaphore = asyncio.Semaphore(TRACKER_UPDATE_CONCURRENCY)
+
+        async def track(candidate: UpdateCandidate) -> None:
+            async with tracker_semaphore:
+                await self.tracker.update(candidate)
+
+        await asyncio.gather(*(track(candidate) for candidate, _ in all_candidates))
 
         await self._reconcile_pending_install(
             all_candidates,
