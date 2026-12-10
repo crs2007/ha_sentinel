@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 
@@ -21,29 +22,28 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    config = SentinelConfig.from_options(dict(entry.options))
-    coordinator = SentinelCoordinator(hass, config, entry)
-    await coordinator.manager.async_init()
+def _loaded_coordinator(hass: HomeAssistant) -> SentinelCoordinator:
+    """Return the loaded entry's coordinator for global service handlers."""
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.runtime_data is not None:
+            return entry.runtime_data
+    raise HomeAssistantError("HA Sentinel is not loaded")
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
-    # No entities subscribe to the coordinator, so keep it polling explicitly.
-    entry.async_on_unload(coordinator.async_keep_polling())
-    await coordinator.async_config_entry_first_refresh()
-
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register integration services independently of entry load state."""
     async def handle_check_now(call: ServiceCall) -> None:
-        await coordinator.manager.check_now()
+        await _loaded_coordinator(hass).manager.check_now()
 
     async def handle_install_now(call: ServiceCall) -> None:
-        await coordinator.manager.install_slug(
+        await _loaded_coordinator(hass).manager.install_slug(
             call.data["slug"], call.data.get("provider")
         )
 
-    hass.services.async_register(DOMAIN, SERVICE_CHECK_NOW, handle_check_now)
     async def handle_dismiss(call: ServiceCall) -> None:
         notifier.dismiss(hass)
 
+    hass.services.async_register(DOMAIN, SERVICE_CHECK_NOW, handle_check_now)
     hass.services.async_register(DOMAIN, SERVICE_DISMISS, handle_dismiss)
     async_register_admin_service(
         hass,
@@ -57,6 +57,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             }
         ),
     )
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    config = SentinelConfig.from_options(dict(entry.options))
+    coordinator = SentinelCoordinator(hass, config, entry)
+    await coordinator.manager.async_init()
+
+    entry.runtime_data = coordinator
+
+    # No entities subscribe to the coordinator, so keep it polling explicitly.
+    entry.async_on_unload(coordinator.async_keep_polling())
+    await coordinator.async_config_entry_first_refresh()
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     entry.async_on_unload(coordinator.async_unsubscribe_schedule)
@@ -68,8 +81,5 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hass.data[DOMAIN].pop(entry.entry_id, None)
-    hass.services.async_remove(DOMAIN, SERVICE_CHECK_NOW)
-    hass.services.async_remove(DOMAIN, SERVICE_INSTALL_NOW)
-    hass.services.async_remove(DOMAIN, SERVICE_DISMISS)
+    entry.runtime_data = None
     return True
