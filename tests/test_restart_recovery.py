@@ -64,6 +64,29 @@ async def test_pending_restart_install_is_reported_as_failed_when_old_version_re
 
 
 @pytest.mark.asyncio
+async def test_changed_but_below_target_version_is_still_reported_as_failed():
+    manager = _manager()
+    candidate = um.UpdateCandidate(
+        provider="core",
+        slug="core",
+        name="Home Assistant",
+        current_version="2026.10.5",
+        new_version="2026.11.0",
+    )
+    manager._pending_install = {
+        "provider": "core",
+        "slug": "core",
+        "name": candidate.name,
+        "current_version": "2026.10.0",
+        "new_version": "2026.11.0",
+    }
+
+    await manager._reconcile_pending_install([(candidate, object())], {"core"})
+
+    assert "did not complete" in manager._cycle_status[0]
+
+
+@pytest.mark.asyncio
 async def test_pending_restart_record_is_retained_when_provider_fetch_fails():
     manager = _manager()
     manager._pending_install = {

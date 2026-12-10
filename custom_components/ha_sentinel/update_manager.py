@@ -5,6 +5,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from packaging.version import InvalidVersion, Version
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
@@ -21,6 +22,14 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _version_reached(current: str, target: str) -> bool:
+    """Return whether an installed version reached a pending target version."""
+    try:
+        return Version(current) >= Version(target)
+    except InvalidVersion:
+        return current == target
 
 
 def is_restart_causing(candidate: UpdateCandidate) -> bool:
@@ -79,9 +88,8 @@ class UpdateManager:
             ),
             None,
         )
-        installed = (
-            offered is None
-            or offered.current_version != pending["current_version"]
+        installed = offered is None or _version_reached(
+            offered.current_version, pending["new_version"]
         )
         label = f"{pending['name']} {pending['new_version']}"
         if installed:
