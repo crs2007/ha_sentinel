@@ -103,6 +103,45 @@ async def test_higher_version_resets_timer():
 
 
 @pytest.mark.asyncio
+async def test_rapid_new_releases_keep_outstanding_streak_and_escape_after_minimum_age():
+    tracker = _make_tracker()
+    first = _make_candidate(new_version="10.2.0")
+    await tracker.update(first)
+    key = f"{first.provider}:{first.slug}"
+    tracker._tracked[key]["streak_since"] = (
+        datetime.now(UTC) - timedelta(days=8)
+    ).isoformat()
+    streak_since = tracker._tracked[key]["streak_since"]
+
+    newer = _make_candidate(new_version="10.3.0")
+    await tracker.update(newer)
+    record = tracker.get_record(newer)
+    assert record["streak_since"] == streak_since
+    # This release's own age starts fresh even as the outstanding streak persists.
+    record["first_seen"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+
+    assert tracker.is_stable(newer, delay_days=7) is False
+
+    record["first_seen"] = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    assert tracker.is_stable(newer, delay_days=7) is True
+
+
+@pytest.mark.asyncio
+async def test_installing_current_release_resets_outstanding_streak():
+    tracker = _make_tracker()
+    candidate = _make_candidate(new_version="10.2.0", current="10.1.0")
+    await tracker.update(candidate)
+    record = tracker.get_record(candidate)
+    record["streak_since"] = (datetime.now(UTC) - timedelta(days=10)).isoformat()
+
+    installed_candidate = _make_candidate(new_version="10.2.0", current="10.2.0")
+    await tracker.update(installed_candidate)
+
+    assert tracker.get_record(installed_candidate)["current_version"] == "10.2.0"
+    assert tracker.is_stable(installed_candidate, delay_days=7) is False
+
+
+@pytest.mark.asyncio
 async def test_rollback_restarts_record():
     tracker = _make_tracker()
     c_high = _make_candidate(new_version="10.3.0")
