@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 
 GITHUB_RETRY_INTERVAL = timedelta(hours=24)
+STARVATION_MINIMUM_VERSION_AGE = timedelta(days=2)
 
 
 def _natural_key(v: str) -> tuple:
@@ -100,11 +101,25 @@ class VersionTracker:
 
         if record is None or _version_gt(candidate.new_version, record["version"]):
             resolved = await self._resolve_date(candidate)
+            now = datetime.now(UTC).isoformat()
+            # Keep the age of the outstanding update stream as the offered
+            # version advances. Otherwise weekly releases can reset a seven
+            # day delay forever. The current release still gets its own
+            # first_seen age and must age at least two days before the
+            # starvation escape hatch can make it eligible.
+            streak_since = (
+                record.get("streak_since", record.get("first_seen"))
+                if record and record.get("current_version", candidate.current_version)
+                == candidate.current_version
+                else resolved["date"]
+            )
             self._tracked[key] = {
                 "version": candidate.new_version,
+                "current_version": candidate.current_version,
                 "first_seen": resolved["date"],
+                "streak_since": streak_since,
                 "date_source": resolved["source"],
-                "github_checked_at": datetime.now(UTC).isoformat(),
+                "github_checked_at": now,
             }
         elif _version_lt(candidate.new_version, record["version"]):
             # Rolled back: restart tracking immediately for the offered version.
@@ -112,11 +127,18 @@ class VersionTracker:
             resolved = await self._resolve_date(candidate)
             self._tracked[key] = {
                 "version": candidate.new_version,
+                "current_version": candidate.current_version,
                 "first_seen": resolved["date"],
+                "streak_since": resolved["date"],
                 "date_source": resolved["source"],
                 "github_checked_at": datetime.now(UTC).isoformat(),
             }
         else:
+            if record.get("current_version") != candidate.current_version:
+                # A completed update starts a fresh stability window for the
+                # next installed-to-latest transition.
+                record["current_version"] = candidate.current_version
+                record["streak_since"] = datetime.now(UTC).isoformat()
             # Same version: retry GitHub only if we're still using first_seen
             if (
                 record.get("date_source") != "github"
@@ -151,7 +173,19 @@ class VersionTracker:
         if record is None:
             return False
         first_seen = datetime.fromisoformat(record["first_seen"])
-        return (datetime.now(UTC) - first_seen) >= timedelta(days=delay_days)
+        now = datetime.now(UTC)
+        if now - first_seen >= timedelta(days=delay_days):
+            return True
+
+        # If the update stream has remained outstanding for a full delay
+        # window, allow a newer release after it has itself aged two days.
+        streak_since = datetime.fromisoformat(
+            record.get("streak_since", record["first_seen"])
+        )
+        return (
+            now - streak_since >= timedelta(days=delay_days)
+            and now - first_seen >= STARVATION_MINIMUM_VERSION_AGE
+        )
 
     def delay_remaining_seconds(self, candidate: UpdateCandidate, delay_days: int) -> int:
         key = self._key(candidate)
