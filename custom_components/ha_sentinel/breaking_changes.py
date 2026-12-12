@@ -1,13 +1,14 @@
 """Breaking-change confidence scorer."""
 from __future__ import annotations
 
+from packaging.version import InvalidVersion, Version
+
 from .const import BREAKING_KEYWORDS
 from .models import UpdateCandidate
 
 
 def _version_jump_weight(old: str, new: str) -> float:
     try:
-        from packaging.version import Version
         v_old = Version(old)
         v_new = Version(new)
         # CalVer (HA Core): year or month changes ship the monthly release with
@@ -22,8 +23,8 @@ def _version_jump_weight(old: str, new: str) -> float:
         if v_new.minor > v_old.minor:
             return 0.1
         return 0.0
-    except Exception:
-        pass
+    except InvalidVersion:
+        return 0.0
     return 0.0
 
 

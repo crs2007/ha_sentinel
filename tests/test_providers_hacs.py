@@ -39,6 +39,12 @@ def test_available_when_hacs_installed():
     assert provider.available is True
 
 
+def test_hacs_fallback_is_disabled_when_marketplace_is_loaded():
+    hass = _hass_with_hacs()
+    hass.config_entries.async_entries.return_value = [MagicMock()]
+    assert HacsProvider(hass).available is False
+
+
 @pytest.mark.asyncio
 async def test_fetch_returns_empty_when_hacs_missing():
     provider = HacsProvider(_hass_without_hacs())

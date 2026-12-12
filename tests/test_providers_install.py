@@ -131,12 +131,33 @@ async def test_addon_fetch_error_propagates():
 @pytest.mark.asyncio
 async def test_core_fetch_tolerates_not_found_and_reports_candidates():
     client = _client()
+    hass = MagicMock()
+    hass.states.get.return_value = None
     client.homeassistant.info.return_value = _info("2026.10.0", "2026.11.0")
     client.os.info.side_effect = SupervisorNotFoundError("no os")
     client.supervisor.info.return_value = _info("1", "1")
     with _patched("core", client):
-        cands = await CoreProvider(MagicMock()).fetch_candidates()
+        cands = await CoreProvider(hass).fetch_candidates()
     assert [c.slug for c in cands] == ["core"]
+
+
+@pytest.mark.asyncio
+async def test_core_fetch_uses_update_entity_release_summary():
+    client = _client()
+    client.homeassistant.info.return_value = _info("2026.10.0", "2026.11.0")
+    client.os.info.side_effect = SupervisorNotFoundError("no os")
+    client.supervisor.info.return_value = _info("1", "1")
+    hass = MagicMock()
+    entity_state = SimpleNamespace(attributes={"release_summary": "Backward-incompatible changes"})
+    hass.states.get.side_effect = lambda entity_id: (
+        entity_state if entity_id == "update.home_assistant_core_update" else None
+    )
+
+    with _patched("core", client):
+        candidates = await CoreProvider(hass).fetch_candidates()
+
+    assert candidates[0].slug == "core"
+    assert candidates[0].release_notes == "Backward-incompatible changes"
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
 # HA Sentinel
 
-**HA Sentinel** is a Home Assistant custom integration that safely auto-updates your installation — Home Assistant Core/OS/Supervisor, Add-ons, and HACS integrations — using a configurable policy engine. It filters beta releases, enforces stability delays before installing anything new, and detects breaking changes automatically.
+**HA Sentinel** is a Home Assistant custom integration that safely auto-updates your installation — Home Assistant Core/OS/Supervisor, Supervisor apps, and community projects managed by the Home Assistant Marketplace — using a configurable policy engine. It filters beta releases, enforces stability delays before installing anything new, and detects breaking changes automatically.
 
 > **Safe by design:** HA Sentinel ships in **dry-run mode by default**. It will observe, score, and notify you about available updates without installing anything until you explicitly opt in per provider.
 
@@ -26,7 +26,8 @@
 - [How It Works](#how-it-works)
 - [Requirements](#requirements)
 - [Installation](#installation)
-  - [Via HACS (Recommended)](#via-hacs-recommended)
+  - [Via Marketplace (Home Assistant 2026.11+)](#via-marketplace-home-assistant-202611)
+  - [Via HACS (older Home Assistant versions)](#via-hacs-older-home-assistant-versions)
   - [Manual Installation](#manual-installation)
 - [Configuration](#configuration)
   - [Initial Setup](#initial-setup)
@@ -48,7 +49,7 @@
 
 ## Features
 
-- **Three update providers** — Home Assistant Core/OS/Supervisor, Supervisor Add-ons, and HACS integrations/frontend cards
+- **Three update providers** — Home Assistant Core/OS/Supervisor, Supervisor apps, and Marketplace integrations/dashboard content/themes/templates
 - **Dry-run mode by default** — observe and notify without installing anything; opt in per provider when you're ready
 - **Stability delay** — waits a configurable number of days after a new version first appears before approving it (default: 7 days); resets automatically if the version changes again
 - **Beta filtering** — silently skips pre-release and beta versions (enabled by default)
@@ -57,7 +58,7 @@
 - **Persistent notification summary** — one clean HA notification replaced each cycle; no notification spam
 - **GUI configuration** — all options are set through the standard HA Options Flow UI; no YAML needed
 - **Services** — trigger an immediate check or force-install a specific slug from automations or the Developer Tools
-- **HACS-compatible** — distributed via HACS; validates with the official `hacs` and `hassfest` CI actions
+- **Marketplace-compatible** — installable from the built-in Marketplace on Home Assistant 2026.11+; remains distributable through HACS on older versions
 
 ---
 
@@ -88,14 +89,21 @@ The full decision order is:
 ## Requirements
 
 - Home Assistant **2023.4** or newer
-- [HACS](https://hacs.xyz) installed (only required for the HACS provider; the integration itself installs without it)
+- Home Assistant **2026.11+** for Marketplace project updates; on older versions, Sentinel can use the legacy HACS provider
 - A **supervised** HA installation (Home Assistant OS or Supervised) for Core and Add-on providers; those providers gracefully disable themselves on container/core installs
 
 ---
 
 ## Installation
 
-### Via HACS (Recommended)
+### Via Marketplace (Home Assistant 2026.11+)
+
+1. Open **Settings → Marketplace**.
+2. Select **Add from link** and enter `https://github.com/crs2007/ha_sentinel`.
+3. Install **HA Sentinel** and restart Home Assistant if prompted.
+4. Go to **Settings → Devices & Services → Add Integration** and search for **HA Sentinel**.
+
+### Via HACS (older Home Assistant versions)
 
 1. Open **HACS** in your Home Assistant sidebar.
 2. Click **Integrations** → **⋮ menu** → **Custom repositories**.
@@ -126,7 +134,7 @@ After setup, open **Settings → Devices & Services → HA Sentinel → Configur
 | Option | Default | Description |
 |---|---|---|
 | `dry_run` | `true` | When enabled, no updates are installed — decisions are logged and notified only. Set to `false` to allow real installs. |
-| `enabled_providers` | `["core", "addon", "hacs"]` | Which provider(s) are allowed to perform real installs when dry-run is off. |
+| `enabled_providers` | `["core", "addon", "marketplace"]` | Which provider(s) are allowed to perform real installs when dry-run is off. Existing `hacs` selections are migrated to Marketplace. |
 | `ignore_beta` | `true` | Skip any candidate marked as a pre-release or beta version. |
 | `pause_on_breaking` | `true` | Hold updates whose release notes score above the breaking threshold. |
 | `breaking_threshold` | `0.5` | Confidence score (0.0–1.0) above which an update is considered risky. Lower = more cautious. |
@@ -140,7 +148,7 @@ After setup, open **Settings → Devices & Services → HA Sentinel → Configur
 Both lists accept **slug strings** — the internal identifier for a component. Examples:
 
 - Home Assistant Core slug: `homeassistant`
-- A HACS integration slug: matches the GitHub repository name used by HACS (e.g., `hass-bha-icons`)
+- A Marketplace project slug: GitHub repository name (for example, `owner/repository`); the update entity ID is also accepted
 - A Supervisor add-on slug: the add-on's slug as shown in the Supervisor panel (e.g., `core_mosquitto`)
 
 **Allowlist behaviour:** if any entries are present, _only_ those slugs can progress to `INSTALL`. All others receive `SKIP`.
@@ -191,7 +199,7 @@ Dismiss the notification at any time — it will be regenerated on the next cycl
 ```
 Coordinator (every N hours)
   └─ UpdateManager.run_cycle()
-       ├─ asyncio.gather → [CoreProvider, AddonProvider, HacsProvider].fetch_candidates()
+       ├─ asyncio.gather → [CoreProvider, AddonProvider, MarketplaceProvider, legacy HacsProvider].fetch_candidates()
        ├─ VersionTracker.update(candidate)   ← first_seen timer-reset logic
        ├─ policy_engine.decide(candidate)    ← pure function, no side effects
        ├─ provider.install(candidate)        ← only for INSTALL decisions, sequential
@@ -243,9 +251,13 @@ Reads Core, OS and Supervisor versions through Home Assistant's own Supervisor c
 
 Queries `http://supervisor/addons` for all installed add-ons and their update status. Same Supervisor requirement as the Core provider.
 
-### HACS (`hacs`)
+### Marketplace (`marketplace`)
 
-Reads pending updates from `hass.data["hacs"]` — the in-memory HACS state already managed by the HACS integration. Never imports HACS modules directly; gracefully marks itself unavailable when HACS is not installed.
+Reads installed Marketplace project update entities from Home Assistant's entity registry and state machine. It uses the standard `update.install` action and the update entity's title, installed/latest versions, release summary, and release URL. Marketplace project updates require Home Assistant 2026.11 or newer.
+
+### Legacy HACS (`hacs`)
+
+On Home Assistant versions before 2026.11, falls back to the installed HACS integration's pending update data and install method. On 2026.11+, Home Assistant migrates HACS content to Marketplace and removes the old HACS integration, so Sentinel uses the Marketplace provider instead. Existing `hacs` provider selections are treated as Marketplace selections.
 
 ---
 
@@ -270,7 +282,8 @@ custom_components/ha_sentinel/
     base.py             # Abstract UpdateProvider interface
     core.py             # HA Core + OS provider
     addon.py            # Supervisor add-on provider
-    hacs.py             # HACS integration/frontend provider
+    marketplace.py      # Home Assistant Marketplace update-entity provider
+    hacs.py             # Pre-2026.11 HACS fallback provider
 tests/
   conftest.py
   test_version_tracker.py

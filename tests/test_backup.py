@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohasupervisor import SupervisorBadRequestError
 
-from custom_components.ha_sentinel.backup import _build_payload, create_backup
+from custom_components.ha_sentinel.backup import (
+    _build_payload,
+    create_addon_backup,
+    create_backup,
+)
 from custom_components.ha_sentinel.models import UpdateCandidate
 
 
@@ -111,6 +115,34 @@ async def test_addon_backup_uses_addons_scope():
     (options,), _ = client.backups.partial_backup.call_args
     assert options.addons == {"core_ssh"}
     assert options.homeassistant is None
+
+
+@pytest.mark.asyncio
+async def test_combined_addon_backup_covers_all_candidates():
+    client = _client()
+    candidates = [
+        _cand(provider="addon", slug="core_ssh"),
+        _cand(provider="addon", slug="mosquitto"),
+    ]
+    with _patched(client):
+        result = await create_addon_backup(_hass(), candidates)
+
+    assert result is True
+    (options,), _ = client.backups.partial_backup.call_args
+    assert options.addons == {"core_ssh", "mosquitto"}
+    assert options.homeassistant is None
+    assert options.name.startswith("pre-update-addons-")
+
+
+@pytest.mark.asyncio
+async def test_combined_addon_backup_failure_returns_false():
+    client = _client(side_effect=OSError("offline"))
+    with _patched(client):
+        result = await create_addon_backup(
+            _hass(), [_cand(provider="addon", slug="core_ssh")]
+        )
+
+    assert result is False
 
 
 @pytest.mark.asyncio

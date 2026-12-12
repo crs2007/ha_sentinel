@@ -16,6 +16,8 @@ class UpdateCandidate:
     release_url: str | None = None
     is_beta: bool = False
     backup_supported: bool = False
+    install_target: str | None = None
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -29,7 +31,9 @@ class Decision:
 @dataclass
 class SentinelConfig:
     dry_run: bool = True
-    enabled_providers: list[str] = field(default_factory=lambda: ["core", "addon", "hacs"])
+    enabled_providers: list[str] = field(
+        default_factory=lambda: ["core", "addon", "marketplace"]
+    )
     ignore_beta: bool = True
     pause_on_breaking: bool = True
     breaking_threshold: float = 0.5
@@ -46,9 +50,20 @@ class SentinelConfig:
 
     @classmethod
     def from_options(cls, options: dict) -> "SentinelConfig":
+        enabled_providers = options.get(
+            "enabled_providers", ["core", "addon", "marketplace"]
+        )
+        # Keep existing options entries working after the HACS provider is
+        # renamed to Marketplace. The policy engine treats the old key as an
+        # alias for the legacy HACS fallback.
+        if "hacs" in enabled_providers and "marketplace" not in enabled_providers:
+            enabled_providers = [
+                "marketplace" if provider == "hacs" else provider
+                for provider in enabled_providers
+            ]
         return cls(
             dry_run=options.get("dry_run", True),
-            enabled_providers=options.get("enabled_providers", ["core", "addon", "hacs"]),
+            enabled_providers=enabled_providers,
             ignore_beta=options.get("ignore_beta", True),
             pause_on_breaking=options.get("pause_on_breaking", True),
             breaking_threshold=options.get("breaking_threshold", 0.5),

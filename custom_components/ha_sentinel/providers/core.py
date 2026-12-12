@@ -21,6 +21,11 @@ _ENDPOINTS = [
     ("os", "Home Assistant OS", "os"),
     ("supervisor", "Supervisor", "supervisor"),
 ]
+_UPDATE_ENTITIES = {
+    "core": "update.home_assistant_core_update",
+    "os": "update.home_assistant_operating_system_update",
+    "supervisor": "update.home_assistant_supervisor_update",
+}
 
 
 def _is_beta(version: str) -> bool:
@@ -33,6 +38,15 @@ class CoreProvider(UpdateProvider):
 
     def __init__(self, hass: "HomeAssistant") -> None:
         super().__init__(hass)
+
+    def _release_notes(self, slug: str) -> str | None:
+        """Read release notes exposed by HA's update entity when available."""
+        entity_id = _UPDATE_ENTITIES.get(slug)
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if state is None:
+            return None
+        notes = state.attributes.get("release_summary")
+        return str(notes) if notes else None
 
     @property
     def available(self) -> bool:
@@ -66,6 +80,7 @@ class CoreProvider(UpdateProvider):
                         name=name,
                         current_version=current,
                         new_version=latest,
+                        release_notes=self._release_notes(slug),
                         is_beta=_is_beta(latest),
                         # home-assistant and os updates are backed up via the
                         # Supervisor homeassistant snapshot scope; supervisor

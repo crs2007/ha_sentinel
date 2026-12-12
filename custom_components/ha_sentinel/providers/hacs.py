@@ -1,4 +1,4 @@
-"""Provider for HACS integration updates — soft-detects HACS via hass.data."""
+"""Legacy provider for HACS updates on Home Assistant versions before 2026.11."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -23,7 +23,11 @@ class HacsProvider(UpdateProvider):
 
     @property
     def available(self) -> bool:
-        return self.hass.data.get("hacs") is not None
+        # HACS was replaced by the built-in Marketplace in HA 2026.11. Keep
+        # this provider only for older installations that still load HACS.
+        entries = self.hass.config_entries.async_entries("marketplace")
+        marketplace_loaded = isinstance(entries, list) and bool(entries)
+        return not marketplace_loaded and self.hass.data.get("hacs") is not None
 
     def _get_hacs(self):
         return self.hass.data.get("hacs")

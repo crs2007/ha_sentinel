@@ -52,7 +52,7 @@ from .const import (
 _PROVIDER_OPTIONS = [
     {"value": "core", "label": "Home Assistant Core & OS"},
     {"value": "addon", "label": "Add-ons"},
-    {"value": "hacs", "label": "HACS Integrations"},
+    {"value": "marketplace", "label": "Marketplace projects"},
 ]
 
 _DAY_OPTIONS = [
@@ -103,8 +103,21 @@ class SentinelOptionsFlow(OptionsFlow):
         opts = self.config_entry.options
 
         if user_input is not None:
+            # Older options entries stored this provider as "hacs".
+            if "hacs" in user_input.get(CONF_ENABLED_PROVIDERS, []):
+                user_input[CONF_ENABLED_PROVIDERS] = [
+                    "marketplace" if provider == "hacs" else provider
+                    for provider in user_input[CONF_ENABLED_PROVIDERS]
+                ]
             self._options.update(user_input)
             return await self.async_step_safety()
+
+        enabled_providers = opts.get(CONF_ENABLED_PROVIDERS, ALL_PROVIDERS)
+        if "hacs" in enabled_providers:
+            enabled_providers = [
+                "marketplace" if provider == "hacs" else provider
+                for provider in enabled_providers
+            ]
 
         schema = vol.Schema(
             {
@@ -114,7 +127,7 @@ class SentinelOptionsFlow(OptionsFlow):
                 ): BooleanSelector(),
                 vol.Required(
                     CONF_ENABLED_PROVIDERS,
-                    default=opts.get(CONF_ENABLED_PROVIDERS, ALL_PROVIDERS),
+                    default=enabled_providers,
                 ): SelectSelector(
                     SelectSelectorConfig(
                         options=_PROVIDER_OPTIONS,
